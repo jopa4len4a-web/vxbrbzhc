@@ -74,7 +74,41 @@ def _session_file(tg_user_id: int) -> Path:
     return SESSIONS_DIR / f"{tg_user_id}.json"
 
 
+def _read_session(tg_user_id: int) -> Optional[dict]:
+    sf = _session_file(tg_user_id)
+    if not sf.exists():
+        return None
+    try:
+        return json.loads(sf.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _write_session(tg_user_id: int, data: dict):
+    sf = _session_file(tg_user_id)
+    sf.write_text(json.dumps(data), encoding="utf-8")
+    try: sf.chmod(0o600)
+    except OSError: pass
+
+
+def _owner_for(viewer_uid: int):
+    """Кому из владельцев принадлежит аккаунт, которым может пользоваться viewer_uid:
+    сам себе (owner), либо владелец, который выдал ему доступ (partner). Иначе (None, None)."""
+    if _session_file(viewer_uid).exists():
+        return viewer_uid, "owner"
+    for f in SESSIONS_DIR.glob("*.json"):
+        try:
+            owner_uid = int(f.stem)
+        except ValueError:
+            continue
+        data = _read_session(owner_uid)
+        if data and viewer_uid in (data.get("shared_with") or []):
+            return owner_uid, "partner"
+    return None, None
+
+
 async def get_client_for(tg_user_id: int) -> TelegramClient:
+    """Клиент именно для владельца tg_user_id (по его собственному файлу сессии)."""
     existing = clients.get(tg_user_id)
     if existing is not None:
         try:
@@ -88,13 +122,9 @@ async def get_client_for(tg_user_id: int) -> TelegramClient:
             pass
         clients.pop(tg_user_id, None)
 
-    sf = _session_file(tg_user_id)
-    if not sf.exists():
+    data = _read_session(tg_user_id)
+    if data is None:
         raise HTTPException(409, "Сначала подключи Telegram-аккаунт")
-    try:
-        data = json.loads(sf.read_text(encoding="utf-8"))
-    except Exception:
-        raise HTTPException(409, "Файл сессии повреждён, подключи заново")
     if int(data.get("api_id", 0)) != API_ID or data.get("api_hash") != API_HASH:
         raise HTTPException(409, "Сессия сохранена с другими API_ID/API_HASH")
 
@@ -105,6 +135,21 @@ async def get_client_for(tg_user_id: int) -> TelegramClient:
         raise HTTPException(409, "Сессия недействительна, подключи заново")
     clients[tg_user_id] = c
     return c
+
+
+async def get_access_for(viewer_uid: int):
+    """Клиент для того, кем сейчас пользуется viewer_uid — своим аккаунтом (owner)
+    или аккаунтом, к которому ему дали доступ (partner). Возвращает (client, owner_uid, role)."""
+    owner_uid, role = _owner_for(viewer_uid)
+    if owner_uid is None:
+        raise HTTPException(409, "Сначала подключи Telegram-аккаунт или попроси владельца выдать доступ")
+    client = await get_client_for(owner_uid)
+    return client, owner_uid, role
+
+
+def require_owner(role: str):
+    if role != "owner":
+        raise HTTPException(403, "Это может сделать только владелец аккаунта")
 
 
 async def resolve_entity(c: TelegramClient, peer: int):
@@ -120,6 +165,22 @@ async def resolve_entity(c: TelegramClient, peer: int):
             return await c.get_entity(peer)
         except ValueError:
             raise HTTPException(404, "Чат не найден. Откройте список чатов и обновите его (↻).")
+
+
+async def resolve_user_id(target: str) -> int:
+    """Принимает '@username', 'username' или числовой ID и возвращает числовой Telegram ID."""
+    target = target.strip().lstrip("@")
+    if not target:
+        raise HTTPException(400, "Укажите ID или юзернейм")
+    if target.lstrip("-").isdigit():
+        return int(target)
+    try:
+        chat = await bot.get_chat(target)
+    except Exception as e:
+        raise HTTPException(400, f"Не удалось найти пользователя @{target}: {e}")
+    if chat.type != "private":
+        raise HTTPException(400, "Это не личный аккаунт пользователя")
+    return chat.id
 
 
 # ---------- Media helpers ----------
@@ -240,6 +301,14 @@ class CallbackBody(BaseModel):
     data: str
 
 
+class ShareBody(BaseModel):
+    target: str
+
+
+class ShareRemoveBody(BaseModel):
+    id: int
+
+
 # ---------- Endpoints ----------
 
 @app.get("/", response_class=HTMLResponse)
@@ -267,13 +336,14 @@ async def connect_session(body: SessionBody, user=Depends(user_auth)):
             me = await candidate.get_me()
             if not me:
                 raise HTTPException(401, "Не удалось получить данные аккаунта")
-            sf = _session_file(tg_user_id)
-            sf.write_text(json.dumps({
+            # Переподключение своего аккаунта не должно стирать уже выданный доступ напарникам.
+            old_data = _read_session(tg_user_id)
+            shared_with = (old_data or {}).get("shared_with") or []
+            _write_session(tg_user_id, {
                 "api_id": API_ID, "api_hash": API_HASH,
                 "session": raw, "telegram_account_id": me.id,
-            }), encoding="utf-8")
-            try: sf.chmod(0o600)
-            except OSError: pass
+                "shared_with": shared_with,
+            })
             old = clients.pop(tg_user_id, None)
             if old is not None:
                 try: await old.disconnect()
@@ -291,10 +361,11 @@ async def connect_session(body: SessionBody, user=Depends(user_auth)):
 
 @app.get("/api/status")
 async def status(user=Depends(user_auth)):
+    viewer_uid = int(user["id"])
     try:
-        c = await get_client_for(int(user["id"]))
+        c, owner_uid, role = await get_access_for(viewer_uid)
         me = await c.get_me()
-        return {"authorized": True, "id": me.id, "first_name": me.first_name,
+        return {"authorized": True, "role": role, "id": me.id, "first_name": me.first_name,
                 "last_name": me.last_name, "username": me.username,
                 "phone": me.phone, "premium": bool(getattr(me, "premium", False))}
     except HTTPException as e:
@@ -305,7 +376,7 @@ async def status(user=Depends(user_auth)):
 
 @app.get("/api/dialogs")
 async def dialogs(limit: int = 80, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     result = []
     async for d in c.iter_dialogs(limit=max(1, min(limit, 100))):
         ent = d.entity
@@ -324,7 +395,7 @@ async def dialogs(limit: int = 80, user=Depends(user_auth)):
 
 @app.get("/api/messages/{peer}")
 async def messages(peer: int, limit: int = 60, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     entity = await resolve_entity(c, peer)
     result = []
     try:
@@ -359,13 +430,13 @@ async def messages(peer: int, limit: int = 60, user=Depends(user_auth)):
 
 @app.get("/api/media/{peer}/{msg_id}")
 async def media(peer: int, msg_id: int, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, owner_uid, _ = await get_access_for(int(user["id"]))
     entity = await resolve_entity(c, peer)
     msg = await c.get_messages(entity, ids=msg_id)
     if not msg or not msg.media:
         raise HTTPException(404, "Медиа нет")
-    uid = int(user["id"])
-    cache_path = MEDIA_CACHE / f"{uid}_{peer}_{msg_id}"
+    # Кэш общий на аккаунт (owner_uid), а не на зрителя — партнёр видит то же, что владелец.
+    cache_path = MEDIA_CACHE / f"{owner_uid}_{peer}_{msg_id}"
     if not cache_path.exists():
         try:
             path = await c.download_media(msg, file=str(cache_path))
@@ -383,7 +454,7 @@ async def media(peer: int, msg_id: int, user=Depends(user_auth)):
 async def send(body: SendBody, user=Depends(user_auth)):
     if not body.message.strip():
         raise HTTPException(400, "Пустое сообщение")
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     kwargs = {}
     if body.reply_to: kwargs["reply_to"] = body.reply_to
     sent = await c.send_message(body.peer, body.message.strip(), **kwargs)
@@ -398,10 +469,9 @@ async def send_file(
     file: UploadFile = File(...),
     user=Depends(user_auth),
 ):
-    c = await get_client_for(int(user["id"]))
-    uid = int(user["id"])
+    c, owner_uid, _ = await get_access_for(int(user["id"]))
     fname = file.filename or "file"
-    tmp = MEDIA_CACHE / f"up_{uid}_{int(time.time()*1000)}_{fname}"
+    tmp = MEDIA_CACHE / f"up_{owner_uid}_{int(time.time()*1000)}_{fname}"
     try:
         with open(tmp, "wb") as f:
             while True:
@@ -422,7 +492,7 @@ async def send_file(
 
 @app.post("/api/callback")
 async def callback(body: CallbackBody, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     entity = await resolve_entity(c, body.peer)
     try:
         data_bytes = base64.b64decode(body.data)
@@ -439,14 +509,14 @@ async def callback(body: CallbackBody, user=Depends(user_auth)):
 
 @app.post("/api/read")
 async def mark_read(body: ReadBody, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     await c.send_read_acknowledge(body.peer)
     return {"ok": True}
 
 
 @app.get("/api/contacts")
 async def contacts(user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     result = []
     async for u in c.iter_contacts():
         result.append({"id": u.id,
@@ -459,7 +529,7 @@ async def contacts(user=Depends(user_auth)):
 async def search(q: str, user=Depends(user_auth)):
     if not q.strip():
         return []
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     result = []
     async for d in c.iter_dialogs(limit=100):
         async for m in c.iter_messages(d.entity, search=q.strip(), limit=5):
@@ -473,7 +543,7 @@ async def search(q: str, user=Depends(user_auth)):
 
 @app.get("/api/chats/{peer}/info")
 async def chat_info(peer: int, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     e = await resolve_entity(c, peer)
     return {"id": e.id, "title": getattr(e, "title", None),
             "username": getattr(e, "username", None),
@@ -485,17 +555,18 @@ async def chat_info(peer: int, user=Depends(user_auth)):
 
 @app.get("/api/profile")
 async def profile(user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, role = await get_access_for(int(user["id"]))
     me = await c.get_me()
     full = await c.get_entity("me")
     return {"id": me.id, "first_name": me.first_name, "last_name": me.last_name,
             "username": me.username, "phone": me.phone,
-            "about": getattr(full, "about", "")}
+            "about": getattr(full, "about", ""), "role": role}
 
 
 @app.post("/api/profile")
 async def update_profile(body: ProfileBody, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, role = await get_access_for(int(user["id"]))
+    require_owner(role)
     await c(UpdateProfileRequest(first_name=body.first_name,
                                  last_name=body.last_name, about=body.about))
     return {"ok": True}
@@ -503,7 +574,7 @@ async def update_profile(body: ProfileBody, user=Depends(user_auth)):
 
 @app.get("/api/participants/{peer}")
 async def participants(peer: int, user=Depends(user_auth)):
-    c = await get_client_for(int(user["id"]))
+    c, _, _ = await get_access_for(int(user["id"]))
     result = []
     async for p in c.iter_participants(peer, limit=100):
         result.append({"id": p.id,
@@ -515,6 +586,8 @@ async def participants(peer: int, user=Depends(user_auth)):
 @app.post("/api/logout")
 async def logout(user=Depends(user_auth)):
     tg_user_id = int(user["id"])
+    _, role = _owner_for(tg_user_id)
+    require_owner(role)
     c = clients.pop(tg_user_id, None)
     if c is not None:
         try: await c.log_out()
@@ -528,13 +601,64 @@ async def logout(user=Depends(user_auth)):
     return {"ok": True}
 
 
+# ---------- Доступ для напарника ----------
+
+@app.get("/api/share/list")
+async def share_list(user=Depends(user_auth)):
+    tg_user_id = int(user["id"])
+    data = _read_session(tg_user_id)
+    if data is None:
+        raise HTTPException(409, "Сначала подключи свой Telegram-аккаунт")
+    ids = data.get("shared_with") or []
+    out = []
+    for uid in ids:
+        name = str(uid)
+        try:
+            chat = await bot.get_chat(uid)
+            name = ("@" + chat.username) if chat.username else (chat.full_name or str(uid))
+        except Exception:
+            pass
+        out.append({"id": uid, "name": name})
+    return out
+
+
+@app.post("/api/share/add")
+async def share_add(body: ShareBody, user=Depends(user_auth)):
+    tg_user_id = int(user["id"])
+    data = _read_session(tg_user_id)
+    if data is None:
+        raise HTTPException(409, "Сначала подключи свой Telegram-аккаунт")
+    target_id = await resolve_user_id(body.target)
+    if target_id == tg_user_id:
+        raise HTTPException(400, "Это и так ваш аккаунт")
+    shared = data.get("shared_with") or []
+    if target_id not in shared:
+        shared.append(target_id)
+    data["shared_with"] = shared
+    _write_session(tg_user_id, data)
+    return {"ok": True, "id": target_id}
+
+
+@app.post("/api/share/remove")
+async def share_remove(body: ShareRemoveBody, user=Depends(user_auth)):
+    tg_user_id = int(user["id"])
+    data = _read_session(tg_user_id)
+    if data is None:
+        raise HTTPException(409, "Сначала подключи свой Telegram-аккаунт")
+    shared = [x for x in (data.get("shared_with") or []) if x != body.id]
+    data["shared_with"] = shared
+    _write_session(tg_user_id, data)
+    return {"ok": True}
+
+
 @dp.message(CommandStart())
 async def start(message: Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Открыть клиент", web_app=WebAppInfo(url=WEBAPP_URL))
     ]])
     await message.answer(
-        "Личный Telegram Client\n\nОткрой Mini App и подключи свой аккаунт через Telethon StringSession.",
+        "Личный Telegram Client\n\nОткрой Mini App и подключи свой аккаунт через Telethon StringSession, "
+        "или попроси владельца выдать тебе доступ к уже подключённому.",
         reply_markup=kb)
 
 
@@ -607,6 +731,9 @@ audio.msg-media{width:100%;margin:0 0 6px}
 .rkb-btn{flex:1;background:var(--panel2);color:var(--text);padding:10px 8px;font-size:13px}
 .toast{position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:#303b59;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;z-index:100;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80%}
 .toast.show{opacity:1}
+.share-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.share-row:last-child{border-bottom:0}
+.share-row button{width:auto;padding:7px 12px;font-size:12px;background:#4a2430;color:#ffb4c0}
 </style></head>
 <body>
 <header class="top"><div class="brand">private<span style="color:var(--accent)">.</span>telegram</div><div class="muted" id="state">Проверка…</div></header>
@@ -624,6 +751,7 @@ audio.msg-media{width:100%;margin:0 0 6px}
     <textarea id="sessionString" rows="5" placeholder="Вставь StringSession…"></textarea>
     <button onclick="connectSession()">Подключить аккаунт</button>
     <div id="loginMsg" class="muted"></div>
+    <div class="muted">Если владелец другого аккаунта выдал тебе доступ — просто открой «Чаты», подключать ничего не нужно.</div>
   </div>
 </section>
 <section id="chats">
@@ -664,14 +792,26 @@ audio.msg-media{width:100%;margin:0 0 6px}
 <section id="profile" class="hidden">
   <div class="section-title">Аккаунт</div>
   <div class="card stack" id="profileInfo"></div>
-  <div class="section-title">Редактирование профиля</div>
-  <div class="card stack">
-    <input id="firstName" placeholder="Имя">
-    <input id="lastName" placeholder="Фамилия">
-    <textarea id="about" placeholder="О себе"></textarea>
-    <button onclick="saveProfile()">Сохранить профиль</button>
+  <div id="partnerNotice" class="card hidden">
+    <div class="muted">Вы работаете в чужом аккаунте по доступу от владельца. Отключить аккаунт и менять профиль может только он.</div>
   </div>
-  <button class="smallbtn" onclick="logout()">Отключить аккаунт</button>
+  <div id="ownerProfileEdit" class="hidden">
+    <div class="section-title">Редактирование профиля</div>
+    <div class="card stack">
+      <input id="firstName" placeholder="Имя">
+      <input id="lastName" placeholder="Фамилия">
+      <textarea id="about" placeholder="О себе"></textarea>
+      <button onclick="saveProfile()">Сохранить профиль</button>
+    </div>
+    <div class="section-title">Доступ для напарника</div>
+    <div class="card stack">
+      <div class="muted">Человек с доступом видит те же чаты и может писать от имени аккаунта, но не может его отключить и менять профиль.</div>
+      <div id="shareList"></div>
+      <input id="shareTarget" placeholder="@username или ID">
+      <button onclick="shareAdd()">Выдать доступ</button>
+    </div>
+    <button class="smallbtn" onclick="logout()">Отключить аккаунт</button>
+  </div>
 </section>
 </main>
 <script>
@@ -680,6 +820,7 @@ const headers={'Content-Type':'application/json','X-Telegram-Init-Data':tg?.init
 let dialogs=[],activePeer=null,activeTitle='';
 let currentMessages=[];
 let ikbStore={};
+let myRole='owner';
 
 async function api(url,opts={}){
   const r=await fetch(url,{...opts,headers:{...headers,...(opts.headers||{})}});
@@ -720,8 +861,9 @@ async function init(){
       showPage('login');
       document.getElementById('state').textContent='Не подключён';
     }else{
+      myRole=s.role||'owner';
       document.getElementById('login').classList.add('hidden');
-      document.getElementById('state').textContent='Подключён';
+      document.getElementById('state').textContent=myRole==='partner'?'Доступ выдан':'Подключён';
       loadDialogs();
     }
   }catch(e){
@@ -964,13 +1106,52 @@ async function doSearch(){
 async function loadProfile(){
   try{
     const p=await api('/api/profile');
+    myRole=p.role||'owner';
     document.getElementById('profileInfo').innerHTML=`
       <div class="title">${esc(p.first_name||'')} ${esc(p.last_name||'')}</div>
       <div class="muted">@${esc(p.username||'не задан')} · ID ${p.id}</div>
       <div class="muted">${esc(p.phone||'')}</div>`;
-    document.getElementById('firstName').value=p.first_name||'';
-    document.getElementById('lastName').value=p.last_name||'';
-    document.getElementById('about').value=p.about||'';
+    document.getElementById('partnerNotice').classList.toggle('hidden', myRole!=='partner');
+    document.getElementById('ownerProfileEdit').classList.toggle('hidden', myRole==='partner');
+    if(myRole!=='partner'){
+      document.getElementById('firstName').value=p.first_name||'';
+      document.getElementById('lastName').value=p.last_name||'';
+      document.getElementById('about').value=p.about||'';
+      loadShareList();
+    }
+  }catch(e){alert(e.message)}
+}
+
+async function loadShareList(){
+  try{
+    const a=await api('/api/share/list');
+    const el=document.getElementById('shareList');
+    el.innerHTML=a.length?a.map(x=>`
+      <div class="share-row">
+        <span>${esc(x.name)}</span>
+        <button data-id="${x.id}">Убрать</button>
+      </div>`).join(''):'<div class="muted">Доступ пока никому не выдан</div>';
+    el.querySelectorAll('button[data-id]').forEach(b=>{
+      b.onclick=async()=>{
+        if(!confirm('Убрать доступ у '+b.previousElementSibling.textContent+'?'))return;
+        try{ await api('/api/share/remove',{method:'POST',body:JSON.stringify({id:Number(b.dataset.id)})}); loadShareList(); }
+        catch(e){alert(e.message)}
+      };
+    });
+  }catch(e){
+    document.getElementById('shareList').innerHTML='<div class="notice">'+esc(e.message)+'</div>';
+  }
+}
+
+async function shareAdd(){
+  const input=document.getElementById('shareTarget');
+  const target=input.value.trim();
+  if(!target){showToast('Укажите @username или ID');return}
+  try{
+    await api('/api/share/add',{method:'POST',body:JSON.stringify({target})});
+    input.value='';
+    showToast('Доступ выдан');
+    loadShareList();
   }catch(e){alert(e.message)}
 }
 
