@@ -5,6 +5,7 @@ import hashlib
 import time
 import base64
 import asyncio
+import logging
 from urllib.parse import parse_qsl
 from pathlib import Path
 from typing import Optional
@@ -21,6 +22,8 @@ from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 import uvicorn
+
+log = logging.getLogger("main")
 
 # Обязательные env: BOT_TOKEN, API_ID, API_HASH, WEBAPP_URL
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -104,6 +107,21 @@ async def get_client_for(tg_user_id: int) -> TelegramClient:
     return c
 
 
+async def resolve_entity(c: TelegramClient, peer: int):
+    """Как account.py в TwaragaSwap: если сущность ещё не закеширована (частый случай
+    с ботами и сразу после подключения) — Telethon кидает ValueError. Обновляем список
+    диалогов и пробуем ещё раз, вместо того чтобы ронять весь запрос 500-кой без тела,
+    которую фронт не может распарсить («Пустой ответ сервера»)."""
+    try:
+        return await c.get_entity(peer)
+    except ValueError:
+        try:
+            await c.get_dialogs(limit=100)
+            return await c.get_entity(peer)
+        except ValueError:
+            raise HTTPException(404, "Чат не найден. Откройте список чатов и обновите его (↻).")
+
+
 # ---------- Media helpers ----------
 
 def media_kind(m) -> Optional[str]:
@@ -149,39 +167,49 @@ def media_size(m) -> int:
 
 
 def extract_inline_keyboard(m):
-    rm = getattr(m, "reply_markup", None)
-    if not isinstance(rm, types.ReplyInlineMarkup): # ИСПОЛЬЗОВАНИЕ types.
+    # Один непредвиденный тип кнопки не должен ронять загрузку всего списка сообщений —
+    # как _keyboards() в account.py TwaragaSwap: ловим и логируем, а не падаем.
+    try:
+        rm = getattr(m, "reply_markup", None)
+        if not isinstance(rm, types.ReplyInlineMarkup):
+            return None
+        rows = []
+        for row in rm.rows:
+            btns = []
+            for b in row.buttons:
+                item = {"text": b.text}
+                if isinstance(b, types.KeyboardButtonCallback):
+                    item["type"] = "callback"
+                    item["data"] = base64.b64encode(b.data).decode("ascii")
+                elif isinstance(b, types.KeyboardButtonUrl):
+                    item["type"] = "url"
+                    item["url"] = b.url
+                elif isinstance(b, types.KeyboardButtonSwitchInline):
+                    item["type"] = "switch_inline"
+                    item["query"] = b.query
+                else:
+                    item["type"] = "other"
+                btns.append(item)
+            if btns: rows.append(btns)
+        return rows or None
+    except Exception:
+        log.exception("Не удалось разобрать инлайн-клавиатуру сообщения %s", getattr(m, "id", "?"))
         return None
-    rows = []
-    for row in rm.rows:
-        btns = []
-        for b in row.buttons:
-            item = {"text": b.text}
-            if isinstance(b, types.KeyboardButtonCallback): # ИСПОЛЬЗОВАНИЕ types.
-                item["type"] = "callback"
-                item["data"] = base64.b64encode(b.data).decode("ascii")
-            elif isinstance(b, types.KeyboardButtonUrl): # ИСПОЛЬЗОВАНИЕ types.
-                item["type"] = "url"
-                item["url"] = b.url
-            elif isinstance(b, types.KeyboardButtonSwitchInline): # ИСПОЛЬЗОВАНИЕ types.
-                item["type"] = "switch_inline"
-                item["query"] = b.query
-            else:
-                item["type"] = "other"
-            btns.append(item)
-        if btns: rows.append(btns)
-    return rows or None
 
 
 def extract_reply_keyboard(m):
-    rm = getattr(m, "reply_markup", None)
-    if not isinstance(rm, types.ReplyKeyboardMarkup): # ИСПОЛЬЗОВАНИЕ types.
+    try:
+        rm = getattr(m, "reply_markup", None)
+        if not isinstance(rm, types.ReplyKeyboardMarkup):
+            return None
+        rows = []
+        for row in rm.rows:
+            btns = [{"text": b.text} for b in row.buttons]
+            if btns: rows.append(btns)
+        return rows or None
+    except Exception:
+        log.exception("Не удалось разобрать reply-клавиатуру сообщения %s", getattr(m, "id", "?"))
         return None
-    rows = []
-    for row in rm.rows:
-        btns = [{"text": b.text} for b in row.buttons]
-        if btns: rows.append(btns)
-    return rows or None
 
 
 # ---------- Models ----------
@@ -297,26 +325,32 @@ async def dialogs(limit: int = 80, user=Depends(user_auth)):
 @app.get("/api/messages/{peer}")
 async def messages(peer: int, limit: int = 60, user=Depends(user_auth)):
     c = await get_client_for(int(user["id"]))
-    entity = await c.get_entity(peer)
+    entity = await resolve_entity(c, peer)
     result = []
-    async for m in c.iter_messages(entity, limit=max(1, min(limit, 100))):
-        kind = media_kind(m)
-        media = None
-        if kind:
-            media = {"kind": kind, "mime": media_mime(m),
-                     "file_name": media_filename(m), "size": media_size(m)}
-        result.append({
-            "id": m.id,
-            "text": m.message or "",
-            "out": bool(m.out),
-            "date": m.date.isoformat() if m.date else "",
-            "media": media,
-            "reply_to": m.reply_to_msg_id,
-            "views": m.views,
-            "edited": bool(m.edit_date),
-            "inline_keyboard": extract_inline_keyboard(m),
-            "reply_keyboard": extract_reply_keyboard(m),
-        })
+    try:
+        async for m in c.iter_messages(entity, limit=max(1, min(limit, 100))):
+            kind = media_kind(m)
+            media = None
+            if kind:
+                media = {"kind": kind, "mime": media_mime(m),
+                         "file_name": media_filename(m), "size": media_size(m)}
+            result.append({
+                "id": m.id,
+                "text": m.message or "",
+                "out": bool(m.out),
+                "date": m.date.isoformat() if m.date else "",
+                "media": media,
+                "reply_to": m.reply_to_msg_id,
+                "views": m.views,
+                "edited": bool(m.edit_date),
+                "inline_keyboard": extract_inline_keyboard(m),
+                "reply_keyboard": extract_reply_keyboard(m),
+            })
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.exception("Не удалось загрузить историю для %s", peer)
+        raise HTTPException(500, f"Не удалось загрузить историю: {e}")
     result.reverse()
     try: await c.send_read_acknowledge(entity)
     except Exception: pass
@@ -326,7 +360,7 @@ async def messages(peer: int, limit: int = 60, user=Depends(user_auth)):
 @app.get("/api/media/{peer}/{msg_id}")
 async def media(peer: int, msg_id: int, user=Depends(user_auth)):
     c = await get_client_for(int(user["id"]))
-    entity = await c.get_entity(peer)
+    entity = await resolve_entity(c, peer)
     msg = await c.get_messages(entity, ids=msg_id)
     if not msg or not msg.media:
         raise HTTPException(404, "Медиа нет")
@@ -389,7 +423,7 @@ async def send_file(
 @app.post("/api/callback")
 async def callback(body: CallbackBody, user=Depends(user_auth)):
     c = await get_client_for(int(user["id"]))
-    entity = await c.get_entity(body.peer)
+    entity = await resolve_entity(c, body.peer)
     try:
         data_bytes = base64.b64decode(body.data)
     except Exception:
@@ -440,7 +474,7 @@ async def search(q: str, user=Depends(user_auth)):
 @app.get("/api/chats/{peer}/info")
 async def chat_info(peer: int, user=Depends(user_auth)):
     c = await get_client_for(int(user["id"]))
-    e = await c.get_entity(peer)
+    e = await resolve_entity(c, peer)
     return {"id": e.id, "title": getattr(e, "title", None),
             "username": getattr(e, "username", None),
             "participants_count": getattr(e, "participants_count", None),
