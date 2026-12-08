@@ -679,32 +679,36 @@ async def shutdown():
 HTML = r"""<!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#101114"><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <title>Private Telegram</title>
 <style>
-:root{color-scheme:dark;--bg:#101114;--panel:#181a20;--panel2:#20232b;--line:#292c35;--text:#f2f3f5;--muted:#9297a3;--accent:#8b9cff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+:root{color-scheme:dark;--bg:#101114;--panel:#181a20;--panel2:#20232b;--line:#292c35;--text:#f2f3f5;--muted:#9297a3;--accent:#8b9cff;
+  --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overscroll-behavior:none}
+body::before{content:"";position:fixed;inset:0 0 auto;height:var(--sat);background:var(--bg);z-index:10}
 button,input,textarea{font:inherit}button{border:0;border-radius:12px;padding:12px 14px;background:var(--accent);color:#101114;font-weight:650;cursor:pointer}
 input,textarea{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:12px;color:var(--text);padding:13px;outline:none}
-.top{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:3}
+.top{height:52px;display:flex;align-items:center;justify-content:space-between;padding:calc(10px + var(--sat)) 16px 10px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:3}
 .brand{font-weight:750;letter-spacing:.2px}.muted{color:var(--muted);font-size:12px}
-.tabs{display:flex;gap:7px;padding:10px 12px;overflow:auto;border-bottom:1px solid var(--line)}
-.tabs button{background:var(--panel);color:var(--muted);white-space:nowrap;padding:9px 12px}
-.tabs button.active{background:#30364b;color:#dce1ff}
-main{padding:12px;max-width:760px;margin:auto}
-.row{display:flex;gap:11px;align-items:center;padding:13px 10px;border-bottom:1px solid var(--line);cursor:pointer}
-.avatar{width:43px;height:43px;border-radius:50%;background:#30364b;display:grid;place-items:center;font-weight:700;flex:none}
+main{padding:12px calc(12px + var(--sar)) calc(84px + var(--sab)) calc(12px + var(--sal));max-width:760px;margin:auto}
+.page-title{font-size:28px;font-weight:800;margin:6px 2px 10px}
+.row{display:flex;gap:11px;align-items:center;padding:13px 10px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .12s}
+.row:active{background:var(--panel)}
+.avatar{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-weight:700;flex:none;color:#fff;font-size:17px}
 .grow{flex:1;min-width:0}
 .title{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .preview{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
 .stack{display:grid;gap:10px}.hidden{display:none!important}
-.toolbar{display:flex;gap:8px;margin:10px 0}.toolbar>*{flex:1}
+.toolbar{display:flex;gap:8px;margin:4px 0 10px}.toolbar>*{flex:1}
 .messages{display:flex;flex-direction:column;gap:8px;padding:8px 0 16px}
-.bubble{max-width:86%;padding:10px 12px;border-radius:15px;background:var(--panel2);overflow-wrap:anywhere}
+.bubble{max-width:86%;padding:10px 12px;border-radius:15px;background:var(--panel2);overflow-wrap:anywhere;transition:opacity .2s}
 .bubble.out{align-self:flex-end;background:#303b59}
 .bubble.in{align-self:flex-start}
+.bubble.deleted{opacity:.42}
+.deleted-tag{font-size:10px;color:#ff9fa8;margin-bottom:4px;font-weight:650;letter-spacing:.3px}
 .msg-text{white-space:pre-wrap}
 .msg-media{display:block;max-width:100%;border-radius:12px;margin:0 0 6px}
 .msg-media.sticker{background:transparent;max-width:160px}
@@ -714,7 +718,7 @@ audio.msg-media{width:100%;margin:0 0 6px}
 .msg-file{display:inline-flex;align-items:center;gap:6px;color:#dce1ff;text-decoration:none;padding:6px 0;font-weight:600}
 .time{font-size:10px;color:var(--muted);margin-top:5px}
 .chathead{display:flex;align-items:center;gap:10px;padding:8px 0}
-.sendbar{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:10px 0;z-index:3}
+.sendbar{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:10px 0 calc(10px + var(--sab));z-index:3}
 .sendbar textarea{resize:none;height:46px}
 .sendbar button{width:auto;padding:12px 14px;flex:none}
 .sendbar textarea{flex:1}
@@ -729,20 +733,26 @@ audio.msg-media{width:100%;margin:0 0 6px}
 .rkb-row{display:flex;gap:6px;margin-bottom:6px}
 .rkb-row:last-child{margin-bottom:0}
 .rkb-btn{flex:1;background:var(--panel2);color:var(--text);padding:10px 8px;font-size:13px}
-.toast{position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:#303b59;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;z-index:100;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80%}
+.toast{position:fixed;bottom:calc(100px + var(--sab));left:50%;transform:translateX(-50%);background:#303b59;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;z-index:100;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80%}
 .toast.show{opacity:1}
 .share-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
 .share-row:last-child{border-bottom:0}
 .share-row button{width:auto;padding:7px 12px;font-size:12px;background:#4a2430;color:#ffb4c0}
+
+/* Навигация в духе Telegram: нижний таббар + полноэкранный выезжающий чат */
+.bottom-nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--panel);border-top:1px solid var(--line);
+  padding:6px calc(4px + var(--sal)) calc(6px + var(--sab)) calc(4px + var(--sar));z-index:6;transition:transform .2s ease}
+.bottom-nav.away{transform:translateY(100%)}
+.bottom-nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;background:transparent;color:var(--muted);font-size:10px;padding:6px 2px;border-radius:12px}
+.bottom-nav button.active{color:var(--accent)}
+.bottom-nav svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#conversation{position:fixed;top:0;left:0;right:0;bottom:0;background:var(--bg);transform:translateX(100%);
+  transition:transform .22s cubic-bezier(.3,.7,.4,1);z-index:5;overflow-y:auto;
+  padding:calc(10px + var(--sat)) calc(12px + var(--sar)) calc(90px + var(--sab)) calc(12px + var(--sal))}
+#conversation.open{transform:translateX(0)}
 </style></head>
 <body>
 <header class="top"><div class="brand">private<span style="color:var(--accent)">.</span>telegram</div><div class="muted" id="state">Проверка…</div></header>
-<nav class="tabs" id="tabs">
-  <button class="active" data-page="chats">Чаты</button>
-  <button data-page="contacts">Контакты</button>
-  <button data-page="search">Поиск</button>
-  <button data-page="profile">Профиль</button>
-</nav>
 <main>
 <section id="login" class="hidden">
   <div class="section-title">Подключение сессии</div>
@@ -754,43 +764,32 @@ audio.msg-media{width:100%;margin:0 0 6px}
     <div class="muted">Если владелец другого аккаунта выдал тебе доступ — просто открой «Чаты», подключать ничего не нужно.</div>
   </div>
 </section>
+<section id="loadFail" class="hidden">
+  <div class="card stack" style="margin-top:40px">
+    <div class="title">Не получилось загрузить</div>
+    <div class="muted" id="loadFailMsg"></div>
+    <button onclick="init()">Повторить</button>
+  </div>
+</section>
 <section id="chats">
+  <div class="page-title">Чаты</div>
   <div class="toolbar">
     <input id="dialogFilter" placeholder="Фильтр чатов…" oninput="filterDialogs()">
     <button class="smallbtn" onclick="loadDialogs()">↻</button>
   </div>
   <div id="dialogList"></div>
 </section>
-<section id="conversation" class="hidden">
-  <div class="chathead">
-    <button class="smallbtn" onclick="backChats()">←</button>
-    <div class="grow">
-      <div class="title" id="chatTitle">Чат</div>
-      <div class="muted" id="chatSub"></div>
-    </div>
-    <button class="smallbtn" onclick="showChatInfo()">i</button>
-    <button class="smallbtn" onclick="loadMessages()">↻</button>
-  </div>
-  <div id="messages" class="messages"></div>
-  <div id="replyKeyboard" class="rkb"></div>
-  <div class="sendbar">
-    <textarea id="messageText" placeholder="Сообщение…"></textarea>
-    <button class="smallbtn" onclick="document.getElementById('fileInput').click()">📎</button>
-    <input type="file" id="fileInput" style="display:none" onchange="uploadFile(this)">
-    <button onclick="sendMessage()">➤</button>
-  </div>
-</section>
 <section id="contacts" class="hidden">
-  <div class="section-title">Контакты</div>
+  <div class="page-title">Контакты</div>
   <div id="contactList"></div>
 </section>
 <section id="search" class="hidden">
-  <div class="section-title">Поиск по сообщениям</div>
+  <div class="page-title">Поиск</div>
   <div class="toolbar"><input id="searchQuery" placeholder="Что найти?"><button onclick="doSearch()">Найти</button></div>
   <div id="searchResults"></div>
 </section>
 <section id="profile" class="hidden">
-  <div class="section-title">Аккаунт</div>
+  <div class="page-title">Профиль</div>
   <div class="card stack" id="profileInfo"></div>
   <div id="partnerNotice" class="card hidden">
     <div class="muted">Вы работаете в чужом аккаунте по доступу от владельца. Отключить аккаунт и менять профиль может только он.</div>
@@ -814,13 +813,52 @@ audio.msg-media{width:100%;margin:0 0 6px}
   </div>
 </section>
 </main>
+
+<section id="conversation">
+  <div class="chathead">
+    <button class="smallbtn" onclick="backChats()">←</button>
+    <div class="grow">
+      <div class="title" id="chatTitle">Чат</div>
+      <div class="muted" id="chatSub"></div>
+    </div>
+    <button class="smallbtn" onclick="showChatInfo()">i</button>
+    <button class="smallbtn" onclick="loadMessages()">↻</button>
+  </div>
+  <div id="messages" class="messages"></div>
+  <div id="replyKeyboard" class="rkb"></div>
+  <div class="sendbar">
+    <textarea id="messageText" placeholder="Сообщение…"></textarea>
+    <button class="smallbtn" onclick="document.getElementById('fileInput').click()">📎</button>
+    <input type="file" id="fileInput" style="display:none" onchange="uploadFile(this)">
+    <button onclick="sendMessage()">➤</button>
+  </div>
+</section>
+
+<nav class="bottom-nav" id="tabs">
+  <button class="active" data-page="chats">
+    <svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/></svg>Чаты
+  </button>
+  <button data-page="contacts">
+    <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><circle cx="17" cy="9" r="2.6"/><path d="M3 20c0-3.6 2.8-6 6-6s6 2.4 6 6"/><path d="M15.5 14.3c2.6.3 4.5 2.4 4.5 5.1"/></svg>Контакты
+  </button>
+  <button data-page="search">
+    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><line x1="20" y1="20" x2="15.6" y2="15.6"/></svg>Поиск
+  </button>
+  <button data-page="profile">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-4.1 3.4-6.6 7.5-6.6s7.5 2.5 7.5 6.6"/></svg>Профиль
+  </button>
+</nav>
+
 <script>
-const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+const tg=window.Telegram?.WebApp;
+try{tg?.ready();tg?.expand();tg?.setHeaderColor?.('#101114');tg?.setBackgroundColor?.('#101114');}catch(e){}
 const headers={'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''};
 let dialogs=[],activePeer=null,activeTitle='';
-let currentMessages=[];
 let ikbStore={};
 let myRole='owner';
+let dialogsTimer=null;
+const chatMemory=new Map(); // peer -> Map(id -> message); хранит пропавшие сообщения как "удалённые"
+const AVATAR_COLORS=['#e17076','#f3826c','#e3ab53','#7bc862','#6ec9cb','#65aadd','#8976e0','#ee7aae'];
 
 async function api(url,opts={}){
   const r=await fetch(url,{...opts,headers:{...headers,...(opts.headers||{})}});
@@ -830,6 +868,7 @@ async function api(url,opts={}){
 }
 function msg(s){document.getElementById('loginMsg').textContent=s}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function avatarColor(name){let h=0;const s=String(name||'?');for(let i=0;i<s.length;i++)h=(h*31+s.codePointAt(i))>>>0;return AVATAR_COLORS[h%AVATAR_COLORS.length]}
 
 function showToast(text){
   let t=document.getElementById('toast');
@@ -845,7 +884,8 @@ function showPage(p){
   document.querySelectorAll('main>section').forEach(x=>x.classList.add('hidden'));
   document.getElementById(p).classList.remove('hidden');
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
-  document.getElementById('conversation').classList.add('hidden');
+  stopDialogsAutoRefresh();
+  if(p==='chats')startDialogsAutoRefresh();
 }
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
   showPage(b.dataset.page);
@@ -853,23 +893,63 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
   if(b.dataset.page==='profile')loadProfile();
 });
 
+// --- авторефреш списка чатов раз в 15 сек, только пока вкладка «Чаты» открыта и видима ---
+function startDialogsAutoRefresh(){
+  stopDialogsAutoRefresh();
+  dialogsTimer=setInterval(()=>{
+    if(document.hidden)return;
+    if(document.getElementById('conversation').classList.contains('open'))return;
+    if(document.getElementById('chats').classList.contains('hidden'))return;
+    loadDialogs();
+  },15000);
+}
+function stopDialogsAutoRefresh(){ if(dialogsTimer){clearInterval(dialogsTimer);dialogsTimer=null} }
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden && !document.getElementById('chats').classList.contains('hidden')) loadDialogs();
+});
+
+// --- запуск мини-аппа: статус, ветка логина/ошибки, кнопка "назад" Telegram ---
 async function init(){
+  document.getElementById('loadFail').classList.add('hidden');
   try{
     const s=await api('/api/status');
     if(!s.authorized){
-      document.getElementById('tabs').classList.add('hidden');
+      document.getElementById('tabs').classList.add('away');
       showPage('login');
       document.getElementById('state').textContent='Не подключён';
     }else{
       myRole=s.role||'owner';
       document.getElementById('login').classList.add('hidden');
+      document.getElementById('tabs').classList.remove('away');
       document.getElementById('state').textContent=myRole==='partner'?'Доступ выдан':'Подключён';
+      showPage('chats');
       loadDialogs();
     }
   }catch(e){
-    document.getElementById('state').textContent='Ошибка доступа';
-    msg(e.message);showPage('login');
+    // Не авторизован Mini App (нет initData) — это не сбой сети, а обычный случай при открытии не из Telegram
+    if(String(e.message||'').includes('Mini App')){
+      document.getElementById('state').textContent='Открой через Telegram';
+      document.getElementById('tabs').classList.add('away');
+      showPage('login');
+      msg(e.message);
+      return;
+    }
+    document.getElementById('state').textContent='Ошибка';
+    document.getElementById('tabs').classList.add('away');
+    document.getElementById('loadFailMsg').textContent=e.message;
+    showPage('loadFail');
   }
+}
+
+tg?.BackButton?.onClick(()=>{
+  if(document.getElementById('conversation').classList.contains('open')){backChats();return}
+  if(!document.getElementById('chats').classList.contains('hidden'))return;
+  document.querySelector('#tabs button[data-page="chats"]')?.click();
+});
+function updateBackButton(){
+  const inChat=document.getElementById('conversation').classList.contains('open');
+  const onChatsTab=!document.getElementById('chats').classList.contains('hidden');
+  if(inChat || !onChatsTab){tg?.BackButton?.show()}else{tg?.BackButton?.hide()}
 }
 
 async function connectSession(){
@@ -894,15 +974,17 @@ async function loadDialogs(){
 function renderDialogs(items){
   const el=document.getElementById('dialogList');
   if(!items.length){el.innerHTML='<div class="notice">Диалогов пока нет</div>';return}
-  el.innerHTML=items.map(d=>`
+  el.innerHTML=items.map(d=>{
+    const letter=(d.title||'?').slice(0,1).toUpperCase();
+    return `
     <div class="row" data-peer="${d.id}">
-      <div class="avatar">${esc((d.title||'?').slice(0,1).toUpperCase())}</div>
+      <div class="avatar" style="background:${avatarColor(d.title)}">${esc(letter)}</div>
       <div class="grow">
         <div class="title">${esc(d.title)}</div>
         <div class="preview">${esc(d.message||'Нет сообщений')}</div>
       </div>
       <div class="muted">${d.unread?d.unread+' new':''}</div>
-    </div>`).join('');
+    </div>`;}).join('');
   el.querySelectorAll('.row').forEach(r=>{
     const id=Number(r.dataset.peer);
     const d=dialogs.find(x=>x.id===id);
@@ -918,14 +1000,15 @@ function filterDialogs(){
 
 async function openChat(peer,title){
   activePeer=peer;activeTitle=title;
-  document.getElementById('chats').classList.add('hidden');
-  document.getElementById('tabs').classList.add('hidden');
-  document.getElementById('conversation').classList.remove('hidden');
   document.getElementById('chatTitle').textContent=title;
   document.getElementById('chatSub').textContent='Загрузка…';
   document.getElementById('messages').innerHTML='';
   document.getElementById('replyKeyboard').innerHTML='';
   document.getElementById('replyKeyboard').classList.remove('visible');
+  document.getElementById('conversation').classList.add('open');
+  document.getElementById('tabs').classList.add('away');
+  stopDialogsAutoRefresh();
+  updateBackButton();
   await loadMessages();
 }
 
@@ -943,8 +1026,8 @@ function renderMediaBlock(peer, m){
   return `<a class="msg-file" href="${url}" target="_blank">📎 ${esc(name)}</a>`;
 }
 
-function renderInlineKeyboard(peer, m, msgIdx){
-  if(!m.inline_keyboard) return '';
+function renderInlineKeyboard(peer, m){
+  if(!m.inline_keyboard || m.deleted) return '';
   return `<div class="ikb">${m.inline_keyboard.map((row,ri)=>
     `<div class="ikb-row">${row.map((b,bi)=>{
       const key=`${peer}:${m.id}:${ri}:${bi}`;
@@ -978,10 +1061,10 @@ function attachInlineHandlers(){
   });
 }
 
-function renderReplyKeyboard(ms){
+function renderReplyKeyboard(freshMs){
   const c=document.getElementById('replyKeyboard');
   let kb=null;
-  for(let i=ms.length-1;i>=0;i--){ if(ms[i].reply_keyboard){kb=ms[i].reply_keyboard;break} }
+  for(let i=freshMs.length-1;i>=0;i--){ if(freshMs[i].reply_keyboard){kb=freshMs[i].reply_keyboard;break} }
   if(!kb || !kb.length){c.innerHTML='';c.classList.remove('visible');return}
   c.classList.add('visible');
   c.innerHTML=kb.map(row=>`<div class="rkb-row">${row.map(b=>
@@ -999,19 +1082,30 @@ function renderReplyKeyboard(ms){
 
 async function loadMessages(){
   try{
-    const ms=await api('/api/messages/'+activePeer);
-    currentMessages=ms;ikbStore={};
-    document.getElementById('chatSub').textContent=ms.length+' сообщений';
+    const fresh=await api('/api/messages/'+activePeer);
+    ikbStore={};
     const peer=activePeer;
-    document.getElementById('messages').innerHTML=ms.map((m,idx)=>`
-      <div class="bubble ${m.out?'out':'in'}">
+
+    // Сообщение, которое раньше было в чате и пропало из свежего ответа — скорее всего удалено.
+    // Не выкидываем его из списка, а оставляем полупрозрачным с пометкой "Удалено".
+    const mem=chatMemory.get(peer)||new Map();
+    const freshIds=new Set(fresh.map(m=>m.id));
+    for(const [id,old] of mem){ if(!freshIds.has(id)) old.deleted=true; }
+    for(const m of fresh){ mem.set(m.id,{...m,deleted:false}); }
+    chatMemory.set(peer,mem);
+    const merged=[...mem.values()].sort((a,b)=>a.id-b.id);
+
+    document.getElementById('chatSub').textContent=fresh.length+' сообщений';
+    document.getElementById('messages').innerHTML=merged.map(m=>`
+      <div class="bubble ${m.out?'out':'in'} ${m.deleted?'deleted':''}">
+        ${m.deleted?'<div class="deleted-tag">УДАЛЕНО</div>':''}
         ${renderMediaBlock(peer,m)}
         ${m.text?`<div class="msg-text">${esc(m.text)}</div>`:''}
-        ${renderInlineKeyboard(peer,m,idx)}
+        ${renderInlineKeyboard(peer,m)}
         <div class="time">${m.date?new Date(m.date).toLocaleString():''}</div>
       </div>`).join('');
     attachInlineHandlers();
-    renderReplyKeyboard(ms);
+    renderReplyKeyboard(fresh);
     window.scrollTo(0,document.body.scrollHeight);
   }catch(e){
     document.getElementById('messages').innerHTML='<div class="notice">'+esc(e.message)+'</div>';
@@ -1054,11 +1148,31 @@ async function uploadFile(input){
 }
 
 function backChats(){
-  document.getElementById('conversation').classList.add('hidden');
-  document.getElementById('chats').classList.remove('hidden');
-  document.getElementById('tabs').classList.remove('hidden');
+  document.getElementById('conversation').classList.remove('open');
+  document.getElementById('tabs').classList.remove('away');
+  updateBackButton();
+  startDialogsAutoRefresh();
   loadDialogs();
 }
+
+// Свайп слева направо по открытому чату — тоже назад, как в самом Telegram
+(function(){
+  let startX=null,startY=null;
+  const conv=document.getElementById('conversation');
+  conv.addEventListener('touchstart',e=>{
+    if(!conv.classList.contains('open'))return;
+    const t=e.touches[0];
+    if(t.clientX>28)return; // свайп считаем только от самого левого края экрана
+    startX=t.clientX;startY=t.clientY;
+  },{passive:true});
+  conv.addEventListener('touchend',e=>{
+    if(startX===null)return;
+    const t=e.changedTouches[0];
+    const dx=t.clientX-startX, dy=Math.abs(t.clientY-startY);
+    startX=null;
+    if(dx>70 && dy<60) backChats();
+  },{passive:true});
+})();
 
 async function showChatInfo(){
   try{
@@ -1074,7 +1188,7 @@ async function loadContacts(){
     const a=await api('/api/contacts');
     document.getElementById('contactList').innerHTML=a.map(x=>`
       <div class="row">
-        <div class="avatar">${esc((x.name||'?')[0]||'?')}</div>
+        <div class="avatar" style="background:${avatarColor(x.name)}">${esc((x.name||'?')[0]||'?')}</div>
         <div class="grow">
           <div class="title">${esc(x.name||'Без имени')}</div>
           <div class="preview">${x.username?'@'+esc(x.username):esc(x.phone||'')}</div>
